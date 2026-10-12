@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     # local
     "apps.accounts",
     "apps.core",
+    "apps.chat",
 ]
 
 MIDDLEWARE = [
@@ -92,8 +93,9 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
+    "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.StandardPagination",
     "DEFAULT_THROTTLE_RATES": {
-        "auth": "10/min",  # brute-force protection on login/register
+        "auth": "10/min",
     },
 }
 
