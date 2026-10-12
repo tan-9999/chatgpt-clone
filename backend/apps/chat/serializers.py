@@ -1,6 +1,11 @@
+import re
+
+from django.conf import settings
 from rest_framework import serializers
 
 from .models import Conversation, Message, ModelConfig
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 class ModelConfigSerializer(serializers.ModelSerializer):
@@ -34,3 +39,18 @@ class ConversationSerializer(serializers.ModelSerializer):
 
     def get_message_count(self, obj):
         return getattr(obj, "message_count", 0)
+
+
+class SendMessageSerializer(serializers.Serializer):
+    content = serializers.CharField(trim_whitespace=True)
+    temperature = serializers.FloatField(min_value=0.0, max_value=2.0, required=False)
+
+    def validate_content(self, value):
+        value = _CONTROL_CHARS.sub("", value).strip()  # strip NULs and other control characters
+        if not value:
+            raise serializers.ValidationError("Message cannot be empty.")
+        if len(value) > settings.MAX_USER_MESSAGE_CHARS:
+            raise serializers.ValidationError(
+                f"Message too long (max {settings.MAX_USER_MESSAGE_CHARS} characters)."
+            )
+        return value

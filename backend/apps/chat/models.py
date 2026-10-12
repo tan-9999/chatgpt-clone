@@ -48,6 +48,9 @@ class ModelConfig(models.Model):
     @classmethod
     def get_default(cls):
         return cls.objects.filter(is_active=True).order_by("-is_default", "id").first()
+    @classmethod
+    async def aget_default(cls):
+        return await cls.objects.filter(is_active=True).order_by("-is_default", "id").afirst()
 
 
 class Conversation(models.Model):

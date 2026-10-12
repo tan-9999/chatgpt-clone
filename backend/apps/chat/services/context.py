@@ -1,0 +1,45 @@
+from django.conf import settings
+
+
+class ContextTooLong(Exception):
+    """The system prompt plus the new message can't fit in the model's window."""
+
+
+def estimate_tokens(text: str) -> int:
+    # Deliberately conservative (~3 chars/token) plus per-message template overhead.
+    # Exact counting (vLLM's /tokenize endpoint or the HF tokenizer) can replace this later.
+    return -(-len(text) // 3) + 4
+
+
+def build_context(
+    *,
+    system_prompt: str,
+    history: list[tuple[str, str]],  # [(role, content)] oldest -> newest, complete messages only
+    user_text: str,
+    context_window: int,
+    max_output_tokens: int,
+) -> list[dict]:
+    budget = context_window - max_output_tokens - settings.LLM_CONTEXT_SAFETY_TOKENS
+
+    used = estimate_tokens(system_prompt) + estimate_tokens(user_text)
+    if used > budget:
+        raise ContextTooLong("Message too long for this model's context window.")
+
+    kept: list[dict] = []
+    for role, content in reversed(history):  # newest first
+        cost = estimate_tokens(content)
+        if used + cost > budget:
+            break
+        kept.append({"role": role, "content": content})
+        used += cost
+    kept.reverse()
+
+    # Don't start the history with a dangling assistant reply whose question was trimmed away.
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+
+    return [
+        {"role": "system", "content": system_prompt},
+        *kept,
+        {"role": "user", "content": user_text},
+    ]

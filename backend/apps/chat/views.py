@@ -1,11 +1,27 @@
+import logging
+
+from asgiref.sync import async_to_sync
+from django.conf import settings
+from django.db import transaction
 from django.db.models import Count
-from rest_framework import generics, viewsets
+from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
 
-from .models import ModelConfig
-from .serializers import ConversationSerializer, MessageSerializer, ModelConfigSerializer
-from .models import Conversation
+from .models import Conversation, Message, ModelConfig, UsageRecord
+from .serializers import (
+    ConversationSerializer,
+    MessageSerializer,
+    ModelConfigSerializer,
+    SendMessageSerializer,
+)
+from .services.context import ContextTooLong, build_context
+from .services.llm import LLMError, LLMUnavailable, chat_completion
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TITLE = "New chat"
 
 
 class MessagePagination(PageNumberPagination):
@@ -31,7 +47,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
             Conversation.objects.filter(user=self.request.user)
             .select_related("model")
             .annotate(message_count=Count("messages"))
-            .order_by("-updated_at")  # explicit: Meta.ordering is ignored on aggregate queries
+            .order_by("-updated_at")
         )
 
     def perform_create(self, serializer):
@@ -42,5 +58,97 @@ class ConversationViewSet(viewsets.ModelViewSet):
     def messages(self, request, pk=None):
         conversation = self.get_object()  # 404 if it isn't yours
         page = self.paginate_queryset(conversation.messages.order_by("created_at", "id"))
-        serializer = MessageSerializer(page, many=True)
-        return self.get_paginated_response(serializer.data)
+        return self.get_paginated_response(MessageSerializer(page, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="send")
+    def send(self, request, pk=None):
+        """Non-streaming chat turn. (Streaming version arrives in Phase 4.)"""
+        conversation = self.get_object()  # 404 if it isn't yours
+
+        serializer = SendMessageSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        text = serializer.validated_data["content"]
+        temperature = serializer.validated_data.get("temperature", 0.7)
+
+        model_cfg = conversation.model if (conversation.model and conversation.model.is_active) else None
+        model_cfg = model_cfg or ModelConfig.get_default()
+        if model_cfg is None:
+            return Response({"detail": "No model is available."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        history = list(
+            conversation.messages.filter(
+                status=Message.Status.COMPLETE,
+                role__in=[Message.Role.USER, Message.Role.ASSISTANT],
+            ).values_list("role", "content")
+        )
+
+        system_prompt = settings.DEFAULT_SYSTEM_PROMPT
+        if conversation.system_prompt:
+            system_prompt += "\n\n" + conversation.system_prompt
+
+        try:
+            messages = build_context(
+                system_prompt=system_prompt,
+                history=history,
+                user_text=text,
+                context_window=model_cfg.context_window,
+                max_output_tokens=model_cfg.max_output_tokens,
+            )
+        except ContextTooLong as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            result = async_to_sync(chat_completion)(model_cfg, messages, temperature=temperature)
+        except LLMUnavailable:
+            logger.warning("LLM unreachable for model %s", model_cfg.slug)
+            return Response(
+                {"detail": "The model server is unavailable. Try again shortly."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except LLMError:
+            logger.exception("LLM error for model %s", model_cfg.slug)
+            return Response(
+                {"detail": "The model server returned an error."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        with transaction.atomic():
+            user_msg = Message.objects.create(
+                conversation=conversation, role=Message.Role.USER, content=text
+            )
+            assistant_msg = Message.objects.create(
+                conversation=conversation,
+                role=Message.Role.ASSISTANT,
+                content=result.content,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+            )
+            UsageRecord.objects.create(
+                user=request.user,
+                conversation=conversation,
+                message=assistant_msg,
+                model=model_cfg,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                latency_ms=result.latency_ms,
+            )
+
+            title = conversation.title
+            if title == DEFAULT_TITLE:
+                title = text.splitlines()[0][:60]
+                Conversation.objects.filter(pk=conversation.pk, title=DEFAULT_TITLE).update(title=title)
+
+        return Response(
+            {
+                "title": title,
+                "user_message": MessageSerializer(user_msg).data,
+                "assistant_message": MessageSerializer(assistant_msg).data,
+                "usage": {
+                    "prompt_tokens": result.prompt_tokens,
+                    "completion_tokens": result.completion_tokens,
+                    "total_tokens": result.prompt_tokens + result.completion_tokens,
+                    "latency_ms": result.latency_ms,
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
