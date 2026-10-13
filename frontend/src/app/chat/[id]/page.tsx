@@ -1,10 +1,7 @@
-"use client";
+import { ConversationPage } from "@/components/ConversationPage";
 
-import { useParams } from "next/navigation";
-import { ChatView } from "@/components/ChatView";
+export const instant = false;
 
-export default function ConversationPage() {
-  const { id } = useParams<{ id: string }>();
-  // `key` remounts ChatView per conversation, so state resets cleanly when you switch chats.
-  return <ChatView key={id} conversationId={id} />;
+export default function Page() {
+  return <ConversationPage />;
 }

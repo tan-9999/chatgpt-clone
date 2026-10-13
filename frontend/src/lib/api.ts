@@ -39,7 +39,7 @@ export function clearSession() {
   localStorage.removeItem(REFRESH_KEY);
 }
 
-async function doRefresh(): Promise<string | null> {
+async function doRefresh(retried = false): Promise<string | null> {
   const refresh = localStorage.getItem(REFRESH_KEY);
   if (!refresh) return null;
   try {
@@ -49,13 +49,16 @@ async function doRefresh(): Promise<string | null> {
       body: JSON.stringify({ refresh }),
     });
     if (res.status === 401) {
-      clearSession(); // refresh token is invalid, expired, or blacklisted
+      // Another tab may have rotated the token a moment ago. If so, use its new one (once).
+      const current = localStorage.getItem(REFRESH_KEY);
+      if (!retried && current && current !== refresh) return doRefresh(true);
+      clearSession();
       return null;
     }
     if (!res.ok) return null;
     const data = await res.json();
     accessToken = data.access;
-    if (data.refresh) localStorage.setItem(REFRESH_KEY, data.refresh); // rotation
+    if (data.refresh) localStorage.setItem(REFRESH_KEY, data.refresh);
     return accessToken;
   } catch {
     return null; // network error: keep the session and try again later
