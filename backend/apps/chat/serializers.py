@@ -5,6 +5,8 @@ from rest_framework import serializers
 
 from .models import Conversation, Message, ModelConfig
 
+from .services.sanitize import neutralize_special_tokens
+
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -40,6 +42,9 @@ class ConversationSerializer(serializers.ModelSerializer):
     def get_message_count(self, obj):
         return getattr(obj, "message_count", 0)
 
+    def validate_system_prompt(self, value):
+        return neutralize_special_tokens(value)
+
 
 class SendMessageSerializer(serializers.Serializer):
     content = serializers.CharField(trim_whitespace=True)
@@ -47,6 +52,7 @@ class SendMessageSerializer(serializers.Serializer):
 
     def validate_content(self, value):
         value = _CONTROL_CHARS.sub("", value).strip()  # strip NULs and other control characters
+        value = neutralize_special_tokens(value)
         if not value:
             raise serializers.ValidationError("Message cannot be empty.")
         if len(value) > settings.MAX_USER_MESSAGE_CHARS:

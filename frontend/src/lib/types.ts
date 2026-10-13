@@ -69,3 +69,23 @@ export interface UiMessage {
   status: Message["status"];
   stats?: { tokens: number; ttft: number | null; latency: number };
 }
+
+export interface UsageSummary {
+  days: number;
+  totals: {
+    requests: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    avg_latency_ms: number | null;
+    avg_ttft_ms: number | null;
+  };
+  by_day: { date: string; requests: number; total_tokens: number }[];
+  by_model: {
+    model: string;
+    requests: number;
+    total_tokens: number;
+    avg_latency_ms: number | null;
+    avg_ttft_ms: number | null;
+  }[];
+}

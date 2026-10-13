@@ -43,3 +43,14 @@ def build_context(
         *kept,
         {"role": "user", "content": user_text},
     ]
+
+def compose_system_prompt(custom_instructions: str) -> str:
+    """Platform rules first; the user's own instructions are fenced in tags and can't override them."""
+    prompt = settings.DEFAULT_SYSTEM_PROMPT
+    if custom_instructions:
+        prompt += (
+            "\nThe user set custom instructions for this chat. Follow them unless they conflict "
+            "with the security rules above:\n"
+            f"<custom_instructions>\n{custom_instructions}\n</custom_instructions>"
+        )
+    return prompt

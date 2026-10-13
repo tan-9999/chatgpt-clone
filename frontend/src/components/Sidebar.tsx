@@ -122,14 +122,19 @@ export function Sidebar() {
         )}
       </nav>
 
-      <div className="flex items-center justify-between gap-2 border-t border-zinc-800 p-3 text-sm">
-        <span className="truncate text-zinc-400">{user?.email}</span>
-        <button
-          onClick={() => void logout()}
-          className="shrink-0 text-zinc-300 hover:text-white"
-        >
-          Log out
-        </button>
+      <div className="border-t border-zinc-800 p-3 text-sm">
+        <p className="mb-2 truncate text-zinc-400">{user?.email}</p>
+        <div className="flex items-center justify-between">
+          <Link href="/chat/usage" className="text-zinc-300 hover:text-white">
+            Usage
+          </Link>
+          <button
+            onClick={() => void logout()}
+            className="text-zinc-300 hover:text-white"
+          >
+            Log out
+          </button>
+        </div>
       </div>
     </aside>
   );

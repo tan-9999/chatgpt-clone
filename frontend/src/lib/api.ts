@@ -4,6 +4,7 @@ import type {
   ModelInfo,
   Paginated,
   User,
+  UsageSummary,
 } from "./types";
 
 export const API_URL =
@@ -222,4 +223,6 @@ export const api = {
     json<Paginated<Message>>(
       await authFetch(`/conversations/${id}/messages/?page_size=500`),
     ),
+  usageSummary: async (days = 30) =>
+    json<UsageSummary>(await authFetch(`/usage/summary/?days=${days}`)),
 };

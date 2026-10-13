@@ -4,6 +4,8 @@ import logging
 import time
 
 from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.db import transaction
 from django.http import JsonResponse, StreamingHttpResponse
 from django.utils import timezone
@@ -11,12 +13,17 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
-from django.conf import settings
-
 from .models import Conversation, Message, ModelConfig, UsageRecord
 from .serializers import SendMessageSerializer
-from .services.context import ContextTooLong, build_context, estimate_tokens
+from .services.context import ContextTooLong, build_context, compose_system_prompt, estimate_tokens
+from .services.limits import (
+    acquire_stream_slot,
+    check_message_limits,
+    concurrency_message,
+    release_stream_slot,
+)
 from .services.llm import Delta, LLMError, LLMUnavailable, stream_chat_completion
+from .services.sanitize import looks_like_injection
 from .views import DEFAULT_TITLE
 
 logger = logging.getLogger(__name__)
@@ -42,6 +49,12 @@ async def wait_for_background_tasks():
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _too_many(detail: str, retry_after: int) -> JsonResponse:
+    response = JsonResponse({"detail": detail, "retry_after": retry_after}, status=429)
+    response["Retry-After"] = str(retry_after)
+    return response
 
 
 async def _authenticate(request):
@@ -99,10 +112,13 @@ def _save_turn_result(
 
 
 async def _persist(**kwargs):
+    """Save the turn, then free the user's stream slot, whatever happened (done, error, or cancel)."""
     try:
         await _save_turn_result(**kwargs)
     except Exception:
         logger.exception("Failed to persist streamed turn")
+    finally:
+        await sync_to_async(release_stream_slot)(kwargs["user_id"])
 
 
 @csrf_exempt  # Bearer-token API: no cookies, so CSRF doesn't apply (DRF views skip it too)
@@ -110,12 +126,16 @@ async def stream_message(request, conversation_id):
     if request.method != "POST":
         return JsonResponse({"detail": f'Method "{request.method}" not allowed.'}, status=405)
 
-    # --- 1. authenticate and authorize (real HTTP status codes, before streaming starts) ---
+    # --- 1. authenticate, then rate limit ---
     user = await _authenticate(request)
     if user is None:
         return JsonResponse(
             {"detail": "Authentication credentials were not provided or are invalid."}, status=401
         )
+
+    limited = await sync_to_async(check_message_limits)(user.pk)
+    if limited:
+        return _too_many(limited.message, limited.retry_after)
 
     try:
         # select_related: lazy FK access (conversation.model) would raise in async code.
@@ -127,7 +147,11 @@ async def stream_message(request, conversation_id):
 
     # --- 2. validate input ---
     try:
-        payload = json.loads(request.body or b"{}")
+        raw_body = request.body  # enforces DATA_UPLOAD_MAX_MEMORY_SIZE
+    except RequestDataTooBig:
+        return JsonResponse({"detail": "Request body too large."}, status=413)
+    try:
+        payload = json.loads(raw_body or b"{}")
     except ValueError:
         return JsonResponse({"detail": "Invalid JSON."}, status=400)
     serializer = SendMessageSerializer(data=payload)  # pure validation, no DB access
@@ -151,12 +175,9 @@ async def stream_message(request, conversation_id):
         .order_by("created_at", "id")
         .values_list("role", "content")
     ]
-    system_prompt = settings.DEFAULT_SYSTEM_PROMPT
-    if conversation.system_prompt:
-        system_prompt += "\n\n" + conversation.system_prompt
     try:
         messages = build_context(
-            system_prompt=system_prompt,
+            system_prompt=compose_system_prompt(conversation.system_prompt),
             history=history,
             user_text=text,
             context_window=model_cfg.context_window,
@@ -165,10 +186,21 @@ async def stream_message(request, conversation_id):
     except ContextTooLong as exc:
         return JsonResponse({"detail": str(exc)}, status=400)
 
-    # --- 4. save the user message + a STREAMING placeholder ---
-    user_msg_id, assistant_msg_id, title = await _start_turn(conversation, text)
+    if looks_like_injection(text):
+        logger.warning("possible prompt injection (user=%s conversation=%s)", user.pk, conversation.pk)
 
-    # --- 5. the stream ---
+    # --- 4. take a generation slot (the GPU is the scarce resource) ---
+    if not await sync_to_async(acquire_stream_slot)(user.pk):
+        return _too_many(concurrency_message(), 3)
+
+    # --- 5. save the user message + a STREAMING placeholder ---
+    try:
+        user_msg_id, assistant_msg_id, title = await _start_turn(conversation, text)
+    except Exception:
+        await sync_to_async(release_stream_slot)(user.pk)
+        raise
+
+    # --- 6. the stream ---
     async def event_stream():
         t0 = time.perf_counter()
         first_token_at = None

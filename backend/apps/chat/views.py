@@ -19,6 +19,17 @@ from .serializers import (
 from .services.context import ContextTooLong, build_context
 from .services.llm import LLMError, LLMUnavailable, chat_completion
 
+from rest_framework.exceptions import PermissionDenied
+
+from .services.context import ContextTooLong, build_context, compose_system_prompt
+from .services.limits import (
+    acquire_stream_slot,
+    check_message_limits,
+    concurrency_message,
+    release_stream_slot,
+)
+from .services.sanitize import looks_like_injection
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "New chat"
@@ -51,6 +62,10 @@ class ConversationViewSet(viewsets.ModelViewSet):
         )
 
     def perform_create(self, serializer):
+        if Conversation.objects.filter(user=self.request.user).count() >= settings.MAX_CONVERSATIONS_PER_USER:
+            raise PermissionDenied(
+                f"Conversation limit reached ({settings.MAX_CONVERSATIONS_PER_USER}). Delete some to create new ones."
+            )
         model = serializer.validated_data.get("model") or ModelConfig.get_default()
         serializer.save(user=self.request.user, model=model)
 
@@ -62,7 +77,15 @@ class ConversationViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="send")
     def send(self, request, pk=None):
-        """Non-streaming chat turn. (Streaming version arrives in Phase 4.)"""
+        """Non-streaming chat turn."""
+        limited = check_message_limits(request.user.pk)
+        if limited:
+            return Response(
+                {"detail": limited.message, "retry_after": limited.retry_after},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(limited.retry_after)},
+            )
+
         conversation = self.get_object()  # 404 if it isn't yours
 
         serializer = SendMessageSerializer(data=request.data)
@@ -82,13 +105,9 @@ class ConversationViewSet(viewsets.ModelViewSet):
             ).values_list("role", "content")
         )
 
-        system_prompt = settings.DEFAULT_SYSTEM_PROMPT
-        if conversation.system_prompt:
-            system_prompt += "\n\n" + conversation.system_prompt
-
         try:
             messages = build_context(
-                system_prompt=system_prompt,
+                system_prompt=compose_system_prompt(conversation.system_prompt),
                 history=history,
                 user_text=text,
                 context_window=model_cfg.context_window,
@@ -97,6 +116,15 @@ class ConversationViewSet(viewsets.ModelViewSet):
         except ContextTooLong as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        if looks_like_injection(text):
+            logger.warning("possible prompt injection (user=%s conversation=%s)", request.user.pk, conversation.pk)
+
+        if not acquire_stream_slot(request.user.pk):
+            return Response(
+                {"detail": concurrency_message(), "retry_after": 3},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": "3"},
+            )
         try:
             result = async_to_sync(chat_completion)(model_cfg, messages, temperature=temperature)
         except LLMUnavailable:
@@ -111,6 +139,8 @@ class ConversationViewSet(viewsets.ModelViewSet):
                 {"detail": "The model server returned an error."},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+        finally:
+            release_stream_slot(request.user.pk)
 
         with transaction.atomic():
             user_msg = Message.objects.create(
