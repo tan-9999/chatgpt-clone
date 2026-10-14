@@ -1,4 +1,19 @@
+name: chatgpt-clone
+
+x-backend-env: &backend-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+  DJANGO_DEBUG: "False"
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+  CSRF_TRUSTED_ORIGINS: http://localhost:8088
+  CORS_ALLOWED_ORIGINS: http://localhost:8088
+  DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379/1
+  LLM_API_KEY: ${LLM_API_KEY}
+  LLM_HOST: vllm
+  NUM_PROXIES: "1"
+
 services:
+  # ---------- always on (also used by the hybrid dev workflow) ----------
   db:
     image: pgvector/pgvector:pg16
     container_name: chat_db
@@ -8,7 +23,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,16 +36,108 @@ services:
     image: redis:7-alpine
     container_name: chat_redis
     restart: unless-stopped
+    # Cache and rate-limit counters only: no persistence needed.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "6379:6379"
-    volumes:
-      - redisdata:/data
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  # ---------- full stack: docker compose --profile app up -d --build ----------
+  vllm:
+    image: vllm/vllm-openai:v0.31.0
+    profiles: ["app"]
+    restart: unless-stopped
+    command:
+      - Qwen/Qwen2.5-1.5B-Instruct
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --max-model-len
+      - "4096"
+      - --gpu-memory-utilization
+      - "0.80"
+      - --api-key
+      - ${LLM_API_KEY}
+    environment:
+      VLLM_USE_FLASHINFER_SAMPLER: "0"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 240s
+
+  backend:
+    build: ./backend
+    image: chat-backend:local
+    profiles: ["app"]
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - static_data:/app/staticfiles
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/v1/health/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  # Marks messages stuck in "streaming" (crashed workers) as errors, every 5 minutes.
+  sweeper:
+    image: chat-backend:local
+    profiles: ["app"]
+    restart: unless-stopped
+    entrypoint: []
+    command: ["sh", "-c", "while true; do python manage.py sweep_stale_streams; sleep 300; done"]
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+    profiles: ["app"]
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["app"]
+    restart: unless-stopped
+    ports:
+      - "8088:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - static_data:/var/www/static:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+
 volumes:
   pgdata:
-  redisdata:
+  hf_cache:
+  static_data:

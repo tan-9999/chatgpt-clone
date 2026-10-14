@@ -97,6 +97,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth": "10/min",
     },
+    "NUM_PROXIES": env.int("NUM_PROXIES", 0),  # 1 when behind nginx
 }
 
 SIMPLE_JWT = {
@@ -142,3 +143,14 @@ MAX_CONCURRENT_STREAMS = env.int("MAX_CONCURRENT_STREAMS", 2)
 STREAM_SLOT_TTL = 600  # safety expiry (s): a crashed worker can't hold a slot forever
 MAX_CONVERSATIONS_PER_USER = env.int("MAX_CONVERSATIONS_PER_USER", 200)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 64 * 1024  # request bodies; file uploads (Phase 7) are limited separately
+
+LLM_HOST = env("LLM_HOST", default="127.0.0.1")  # host of the vLLM server(s); "vllm" inside Docker Compose
+
+# --- Phase 8: deployment ---
+STATIC_ROOT = BASE_DIR / "staticfiles"
+CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+
+if env.bool("DJANGO_HTTPS", default=False):  # set once a TLS terminator sits in front
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
