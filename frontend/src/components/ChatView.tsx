@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, ApiError } from "@/lib/api";
-import { takePendingMessage } from "@/lib/pending";
+import { clearOpenDocs, peekOpenDocs, takePendingMessage } from "@/lib/pending";
 import type { Conversation, Message, UiMessage } from "@/lib/types";
 import { useChatStream } from "@/hooks/useChatStream";
 import { useConversations } from "./ConversationsProvider";
 import { Composer } from "./Composer";
+import { DocumentsPanel } from "./DocumentsPanel";
 import { MessageBubble } from "./MessageBubble";
 import { ModelSelect } from "./ModelSelect";
 
@@ -16,6 +17,7 @@ const toUi = (m: Message): UiMessage => ({
   role: m.role as "user" | "assistant",
   content: m.content,
   status: m.status,
+  sources: m.sources,
 });
 
 export function ChatView({ conversationId }: { conversationId: string }) {
@@ -27,9 +29,14 @@ export function ChatView({ conversationId }: { conversationId: string }) {
   const [loaded, setLoaded] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [docsOpen, setDocsOpen] = useState(() => peekOpenDocs(conversationId));
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+
+  useEffect(() => {
+    clearOpenDocs(conversationId);
+  }, [conversationId]);
 
   // Load the conversation and its history.
   useEffect(() => {
@@ -82,11 +89,13 @@ export function ChatView({ conversationId }: { conversationId: string }) {
         );
 
       await start(conversationId, text, {
-        onMeta: (meta) =>
+        onMeta: (meta) => {
           patch(conversationId, {
             title: meta.title,
             updated_at: new Date().toISOString(),
-          }),
+          });
+          update((m) => ({ ...m, sources: meta.sources ?? [] }));
+        },
         onDelta: (t) => update((m) => ({ ...m, content: m.content + t })),
         onDone: (d) =>
           update((m) => ({
@@ -148,12 +157,26 @@ export function ChatView({ conversationId }: { conversationId: string }) {
         <h1 className="truncate text-sm font-medium text-zinc-200">
           {conversation?.title ?? "…"}
         </h1>
-        <ModelSelect
-          value={conversation?.model ?? null}
-          onChange={(slug) => void changeModel(slug)}
-          disabled={isStreaming || !conversation}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            onClick={() => setDocsOpen((o) => !o)}
+            className={`rounded-lg border px-2.5 py-1.5 text-sm hover:bg-zinc-800 ${
+              docsOpen
+                ? "border-indigo-500 text-indigo-300"
+                : "border-zinc-700 text-zinc-200"
+            }`}
+          >
+            📎 Documents
+          </button>
+          <ModelSelect
+            value={conversation?.model ?? null}
+            onChange={(slug) => void changeModel(slug)}
+            disabled={isStreaming || !conversation}
+          />
+        </div>
       </header>
+
+      {docsOpen && <DocumentsPanel conversationId={conversationId} />}
 
       <div
         className="flex-1 overflow-y-auto"

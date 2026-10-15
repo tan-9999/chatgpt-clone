@@ -94,3 +94,15 @@ def release_stream_slot(user_id: int) -> None:
 def concurrency_message() -> str:
     n = settings.MAX_CONCURRENT_STREAMS
     return f"You already have {n} response{'s' if n != 1 else ''} generating. Wait for one to finish or press Stop."
+
+def check_upload_limit(user_id: int) -> LimitExceeded | None:
+    try:
+        allowed, retry_after = _hit(f"rl:upload:hour:{user_id}", settings.RAG_UPLOADS_PER_HOUR, 3600)
+        if not allowed:
+            return LimitExceeded(
+                f"Upload limit reached ({settings.RAG_UPLOADS_PER_HOUR} per hour). Try again in {_human(retry_after)}.",
+                retry_after,
+            )
+    except Exception:
+        logger.exception("Upload limiter unavailable; allowing the request")  # fail open
+    return None

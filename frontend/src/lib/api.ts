@@ -5,6 +5,7 @@ import type {
   Paginated,
   User,
   UsageSummary,
+  DocumentInfo
 } from "./types";
 
 export const API_URL =
@@ -80,13 +81,16 @@ export async function authFetch(
   path: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  const send = (token: string | null) => {
+    const send = (token: string | null) => {
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    if (init.body && !headers.has("Content-Type"))
+    // For FormData, the browser must set the multipart boundary itself.
+    if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
+    }
     return fetch(`${API_URL}${path}`, { ...init, headers });
   };
+
 
   const token = accessToken ?? (await refreshAccessToken());
   let res = await send(token);
@@ -225,4 +229,16 @@ export const api = {
     ),
   usageSummary: async (days = 30) =>
     json<UsageSummary>(await authFetch(`/usage/summary/?days=${days}`)),
+
+  listDocuments: async (conversationId: string) =>
+    json<DocumentInfo[]>(await authFetch(`/conversations/${conversationId}/documents/`)),
+  uploadDocument: async (conversationId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return json<DocumentInfo>(
+      await authFetch(`/conversations/${conversationId}/documents/`, { method: "POST", body: form }),
+    );
+  },
+  deleteDocument: async (conversationId: string, documentId: string) =>
+    json<void>(await authFetch(`/conversations/${conversationId}/documents/${documentId}/`, { method: "DELETE" })),
 };

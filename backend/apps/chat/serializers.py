@@ -20,7 +20,7 @@ class ModelConfigSerializer(serializers.ModelSerializer):
 class MessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Message
-        fields = ("id", "role", "content", "status", "prompt_tokens", "completion_tokens", "created_at")
+        fields = ("id", "role", "content", "status", "prompt_tokens", "completion_tokens", "sources", "created_at")
         read_only_fields = fields
 
 

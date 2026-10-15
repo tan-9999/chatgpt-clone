@@ -30,6 +30,9 @@ from .services.limits import (
 )
 from .services.sanitize import looks_like_injection
 
+from .services.context import ContextTooLong, build_messages, compose_system_prompt
+from apps.rag.retrieval import build_augmented_message, safe_retrieve
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "New chat"
@@ -105,16 +108,21 @@ class ConversationViewSet(viewsets.ModelViewSet):
             ).values_list("role", "content")
         )
 
+        chunks = safe_retrieve(conversation.pk, text)
+        augmented, sources = build_augmented_message(text, chunks)
         try:
-            messages = build_context(
+            messages, used_docs = build_messages(
                 system_prompt=compose_system_prompt(conversation.system_prompt),
                 history=history,
-                user_text=text,
+                question=text,
+                augmented=augmented,
                 context_window=model_cfg.context_window,
                 max_output_tokens=model_cfg.max_output_tokens,
             )
         except ContextTooLong as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if not used_docs:
+            sources = []
 
         if looks_like_injection(text):
             logger.warning("possible prompt injection (user=%s conversation=%s)", request.user.pk, conversation.pk)
@@ -152,6 +160,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
                 content=result.content,
                 prompt_tokens=result.prompt_tokens,
                 completion_tokens=result.completion_tokens,
+                sources=sources,
             )
             UsageRecord.objects.create(
                 user=request.user,

@@ -54,3 +54,19 @@ def compose_system_prompt(custom_instructions: str) -> str:
             f"<custom_instructions>\n{custom_instructions}\n</custom_instructions>"
         )
     return prompt
+
+def build_messages(*, system_prompt, history, question, augmented, context_window, max_output_tokens):
+    """Try the document-augmented prompt first; if it doesn't fit, fall back to the plain question.
+    Returns (messages, used_documents). Raises ContextTooLong if even the plain question doesn't fit."""
+    common = dict(
+        system_prompt=system_prompt,
+        history=history,
+        context_window=context_window,
+        max_output_tokens=max_output_tokens,
+    )
+    if augmented != question:
+        try:
+            return build_context(user_text=augmented, **common), True
+        except ContextTooLong:
+            pass
+    return build_context(user_text=question, **common), False

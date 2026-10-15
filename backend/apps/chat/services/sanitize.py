@@ -15,6 +15,7 @@ _INJECTION_HINTS = re.compile(
     re.IGNORECASE,
 )
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 def neutralize_special_tokens(text: str) -> str:
     """Insert an invisible zero-width space after the first character of each control string,
@@ -27,3 +28,11 @@ def neutralize_special_tokens(text: str) -> str:
 def looks_like_injection(text: str) -> bool:
     """Telemetry only. Heuristics have false positives, so we log and never block on this."""
     return bool(_INJECTION_HINTS.search(text))
+
+def clean_text(text: str) -> str:
+    """Normalize uploaded/extracted text: no control characters (Postgres rejects NUL),
+    neutralized chat markers, tidy newlines."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CONTROL_CHARS.sub("", text)
+    text = neutralize_special_tokens(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()

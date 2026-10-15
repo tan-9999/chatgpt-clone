@@ -38,6 +38,22 @@ export const MessageBubble = memo(function MessageBubble({
           Response failed{message.content ? " (partial answer above)" : ""}
         </p>
       )}
+
+      {message.sources && message.sources.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-zinc-500">Sources considered:</span>
+          {message.sources.map((s) => (
+            <span
+              key={s.id}
+              title={s.snippet}
+              className="cursor-help rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-400"
+            >
+              [{s.id}] {s.filename}
+            </span>
+          ))}
+        </div>
+      )}
+
       {message.stats && (
         <p className="mt-1 text-xs text-zinc-500">
           {message.stats.tokens} tokens · first token{" "}

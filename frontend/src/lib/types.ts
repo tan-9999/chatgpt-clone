@@ -32,6 +32,7 @@ export interface Message {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   created_at: string;
+  sources: SourceRef[];
 }
 
 export interface Paginated<T> {
@@ -47,6 +48,7 @@ export interface MetaEvent {
   assistant_message_id: number;
   model: string;
   title: string;
+  sources?: SourceRef[];
 }
 
 export interface DoneEvent {
@@ -68,6 +70,7 @@ export interface UiMessage {
   content: string;
   status: Message["status"];
   stats?: { tokens: number; ttft: number | null; latency: number };
+  sources?: SourceRef[];
 }
 
 export interface UsageSummary {
@@ -88,4 +91,22 @@ export interface UsageSummary {
     avg_latency_ms: number | null;
     avg_ttft_ms: number | null;
   }[];
+}
+
+export interface SourceRef {
+  id: number;
+  document_id: string;
+  filename: string;
+  chunk_index: number;
+  snippet: string;
+}
+
+export interface DocumentInfo {
+  id: string;
+  filename: string;
+  size_bytes: number;
+  status: "processing" | "ready" | "failed";
+  error: string;
+  chunk_count: number;
+  created_at: string;
 }

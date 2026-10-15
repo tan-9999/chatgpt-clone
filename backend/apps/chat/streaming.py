@@ -26,6 +26,9 @@ from .services.llm import Delta, LLMError, LLMUnavailable, stream_chat_completio
 from .services.sanitize import looks_like_injection
 from .views import DEFAULT_TITLE
 
+from .services.context import ContextTooLong, build_messages, compose_system_prompt, estimate_tokens
+from apps.rag.retrieval import build_augmented_message, safe_retrieve
+
 logger = logging.getLogger(__name__)
 
 _jwt = JWTAuthentication()
@@ -66,7 +69,7 @@ async def _authenticate(request):
 
 
 @sync_to_async
-def _start_turn(conversation, text):
+def _start_turn(conversation, text, sources):
     """Atomically create the user message + a STREAMING placeholder, and auto-title."""
     with transaction.atomic():
         user_msg = Message.objects.create(
@@ -77,13 +80,13 @@ def _start_turn(conversation, text):
             role=Message.Role.ASSISTANT,
             content="",
             status=Message.Status.STREAMING,
+            sources=sources,
         )
         title = conversation.title
         if title == DEFAULT_TITLE:
             title = text.splitlines()[0][:60]
             Conversation.objects.filter(pk=conversation.pk, title=DEFAULT_TITLE).update(title=title)
     return user_msg.pk, assistant_msg.pk, title
-
 
 @sync_to_async
 def _save_turn_result(
@@ -175,16 +178,21 @@ async def stream_message(request, conversation_id):
         .order_by("created_at", "id")
         .values_list("role", "content")
     ]
+    chunks = await sync_to_async(safe_retrieve)(conversation.pk, text)  # embedding is CPU work: off the event loop
+    augmented, sources = build_augmented_message(text, chunks)
     try:
-        messages = build_context(
+        messages, used_docs = build_messages(
             system_prompt=compose_system_prompt(conversation.system_prompt),
             history=history,
-            user_text=text,
+            question=text,
+            augmented=augmented,
             context_window=model_cfg.context_window,
             max_output_tokens=model_cfg.max_output_tokens,
         )
     except ContextTooLong as exc:
         return JsonResponse({"detail": str(exc)}, status=400)
+    if not used_docs:
+        sources = []
 
     if looks_like_injection(text):
         logger.warning("possible prompt injection (user=%s conversation=%s)", user.pk, conversation.pk)
@@ -195,7 +203,7 @@ async def stream_message(request, conversation_id):
 
     # --- 5. save the user message + a STREAMING placeholder ---
     try:
-        user_msg_id, assistant_msg_id, title = await _start_turn(conversation, text)
+        user_msg_id, assistant_msg_id, title = await _start_turn(conversation, text, sources)
     except Exception:
         await sync_to_async(release_stream_slot)(user.pk)
         raise
@@ -216,6 +224,7 @@ async def stream_message(request, conversation_id):
                 "assistant_message_id": assistant_msg_id,
                 "model": model_cfg.slug,
                 "title": title,
+                "sources": sources,
             })
             async for ev in stream_chat_completion(model_cfg, messages, temperature=temperature):
                 if isinstance(ev, Delta):

@@ -28,6 +28,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.core",
     "apps.chat",
+    "apps.rag",
 ]
 
 MIDDLEWARE = [
@@ -145,6 +146,22 @@ MAX_CONVERSATIONS_PER_USER = env.int("MAX_CONVERSATIONS_PER_USER", 200)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 64 * 1024  # request bodies; file uploads (Phase 7) are limited separately
 
 LLM_HOST = env("LLM_HOST", default="127.0.0.1")  # host of the vLLM server(s); "vllm" inside Docker Compose
+
+# --- Phase 7: RAG ---
+EMBEDDING_MODEL = env("EMBEDDING_MODEL", default="BAAI/bge-small-en-v1.5")  # 384 dims; see rag/models.py
+FASTEMBED_CACHE = env("FASTEMBED_CACHE", default="")
+RAG_TOP_K = 4
+RAG_MAX_DISTANCE = 0.75          # cosine distance; farther chunks are ignored
+RAG_MAX_CONTEXT_TOKENS = 1400    # budget for retrieved text inside a 4096-token window
+RAG_CHUNK_CHARS = 900
+RAG_CHUNK_OVERLAP = 120
+RAG_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+RAG_MAX_PDF_PAGES = 150
+RAG_MAX_TEXT_CHARS = 300_000
+RAG_MAX_CHUNKS_PER_DOC = 400
+RAG_MAX_DOCS_PER_CONVERSATION = 5
+RAG_UPLOADS_PER_HOUR = 20
+RAG_INLINE_PROCESSING = False    # tests switch this on so processing runs synchronously
 
 # --- Phase 8: deployment ---
 STATIC_ROOT = BASE_DIR / "staticfiles"

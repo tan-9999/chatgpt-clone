@@ -92,6 +92,7 @@ class Message(models.Model):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.COMPLETE)
     prompt_tokens = models.PositiveIntegerField(null=True, blank=True)
     completion_tokens = models.PositiveIntegerField(null=True, blank=True)
+    sources = models.JSONField(default=list, blank=True)  # chunks the model was shown (for citations)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

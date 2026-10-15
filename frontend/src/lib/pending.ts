@@ -10,3 +10,10 @@ export function takePendingMessage(conversationId: string): string | undefined {
   pending.delete(conversationId);
   return text;
 }
+
+// "Open the documents panel when this conversation first loads" flag.
+const openDocs = new Set<string>();
+
+export const markOpenDocs = (conversationId: string) => void openDocs.add(conversationId);
+export const peekOpenDocs = (conversationId: string) => openDocs.has(conversationId);
+export const clearOpenDocs = (conversationId: string) => void openDocs.delete(conversationId);
