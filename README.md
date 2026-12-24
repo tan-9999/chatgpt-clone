@@ -246,3 +246,7 @@ nginx/default.conf
 - Add persistent storage and backups for PostgreSQL.
 - Run vLLM on a host with sufficient VRAM.
 - Review rate limits and upload limits before exposing the app publicly.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
